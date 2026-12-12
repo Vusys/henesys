@@ -180,7 +180,8 @@ fn dist(mut v: Vec<f64>) -> Dist {
         v[(n * 95).div_ceil(100) - 1]
     };
     Dist {
-        total_s: v.iter().sum(),
+        // f64's sum of nothing is -0.0, which prints as "-0.0s".
+        total_s: v.iter().fold(0.0, |a, b| a + b),
         median_s: median,
         p95_s: p95,
     }
@@ -622,6 +623,11 @@ mod tests {
                 p95_s: 0.0
             }
         );
+        // -0.0 == 0.0, so check the sign: an empty history must not print "-0.0s".
+        assert!(dist(vec![]).total_s.is_sign_positive());
+        let empty = summary(&[], 1);
+        let out = text(&[], &empty, Path::new("/h"), 0);
+        assert!(!out.contains("-0"), "{out}");
         let d = dist(vec![3.0, 1.0, 2.0]);
         assert_eq!((d.total_s, d.median_s, d.p95_s), (6.0, 2.0, 3.0));
         let d = dist(vec![4.0, 1.0, 3.0, 2.0]);
