@@ -35,7 +35,7 @@ npm_count() {
 
 T=$(mktemp -d)
 echo "work dir: $T"
-export HENESYS_DIR="$T/state" HENESYS_SLOTS=2
+export HENESYS_DIR="$T/state" HENESYS_SLOTS=2 XDG_STATE_HOME="$T/xdg-state"
 
 mkdir -p "$T/shims" "$T/proj"
 cat > "$T/proj/package.json" <<'EOF'

@@ -13,6 +13,7 @@ use rustix::termios::{tcgetpgrp, tcsetpgrp};
 
 use crate::config;
 use crate::feedback::{self, Notifier};
+use crate::history;
 use crate::queue::{self, Decision, Entry};
 use crate::state::State;
 
@@ -139,6 +140,17 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
         cwd: cwd.to_string_lossy().into_owned(),
     };
 
+    let argv: Vec<_> = std::iter::once(&opts.program)
+        .chain(&opts.args)
+        .map(|a| a.to_string_lossy())
+        .collect();
+    let job = Job {
+        label: entry.label.clone(),
+        command: feedback::truncate(&argv.join(" "), 200),
+        weight: slots,
+        priority: opts.priority,
+        queued_at: entry.since,
+    };
     let mut ticket = state.enqueue(entry)?;
     set_name(c"henesys-wait");
     let started = Instant::now();
@@ -165,6 +177,7 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
             notifier.done();
             eprintln!("{}", feedback::gave_up_line(waited_s));
             state.release(ticket);
+            history::log(&job.record(started.elapsed(), None, 75, None));
             return Ok(75);
         }
         thread::sleep(Duration::from_secs(1));
@@ -176,12 +189,57 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
         eprintln!("{line}");
     }
 
+    let wait = started.elapsed();
+    let started_at = unix_now().as_secs();
+    let run_start = Instant::now();
     let result = spawn_and_wait(command(&opts).env("HENESYS_HELD", "1"));
+    let run = run_start.elapsed();
     state.release(ticket);
-    Ok(match result {
-        Ok(status) => exit_code(status),
-        Err(e) => spawn_failed(&opts.program, &e),
-    })
+    let (code, signal) = match result {
+        Ok(status) => (exit_code(status), status.signal()),
+        Err(e) => (spawn_failed(&opts.program, &e), None),
+    };
+    history::log(&job.record(wait, Some((started_at, run)), code, signal));
+    Ok(code)
+}
+
+// The parts of a history record known before the job starts.
+struct Job {
+    label: String,
+    command: String,
+    weight: u32,
+    priority: bool,
+    queued_at: u64,
+}
+
+impl Job {
+    // `ran` is the start time and run time; None when the job gave up waiting.
+    fn record(
+        &self,
+        wait: Duration,
+        ran: Option<(u64, Duration)>,
+        exit: i32,
+        signal: Option<i32>,
+    ) -> history::Record {
+        history::Record {
+            label: self.label.clone(),
+            command: self.command.clone(),
+            weight: self.weight,
+            priority: self.priority,
+            queued_at: self.queued_at,
+            started_at: ran.map(|(at, _)| at),
+            ended_at: unix_now().as_secs(),
+            wait_s: round_ms(wait),
+            run_s: ran.map_or(0.0, |(_, run)| round_ms(run)),
+            exit,
+            signal,
+            pid: std::process::id(),
+        }
+    }
+}
+
+fn round_ms(d: Duration) -> f64 {
+    (d.as_secs_f64() * 1000.0).round() / 1000.0
 }
 
 fn command(opts: &RunOpts) -> Command {

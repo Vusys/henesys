@@ -194,6 +194,37 @@ henesys run -- timeout 1h npm test
 
 GNU `timeout` signals its whole process group, so grandchild processes (test workers, dev servers) are killed too. This is tested on Linux (`timeout_kills_grandchildren` in `tests/run.rs`). On macOS, `timeout` comes from `brew install coreutils` as `gtimeout`. I did not verify grandchild kill with `gtimeout`.
 
+## History
+
+Every queued job appends one line to `$XDG_STATE_HOME/henesys/history.jsonl` (else `~/.local/state/henesys/history.jsonl`) when it ends, whether it succeeded, failed, was killed by a signal, or gave up waiting. This answers "how much time went to waiting, and how much to running" after the fact.
+
+```
+henesys history                       # newest 20 jobs, then a summary
+henesys history --since 2h            # or 30m, 1d, 2026-01-31, "2026-01-31 14:00" (local time)
+henesys history --label web --json    # labels that start with "web"
+henesys history --words 2             # group by the first two words of the label
+```
+
+The summary gives the job count, total, median and p95 of wait and run time, and the share of wall time (wait + run) spent waiting, for all jobs and for each label prefix. The prefix is the label's first word, without a trailing `:`, so the default label `web: npm test` groups as `web`. `--words N` uses the first `N` words. Jobs that gave up count toward wait time, not run time. `--since` filters on the time a job ended.
+
+One record:
+
+```json
+{"label":"web: npm test","command":"npm test","weight":2,"priority":false,"queued_at":1760000000,"started_at":1760000012,"ended_at":1760000042,"wait_s":12.004,"run_s":30.118,"exit":0,"signal":null,"pid":1234}
+```
+
+- Times are Unix seconds. `wait_s` and `run_s` are seconds, to the millisecond.
+- `started_at` is `null` when the job gave up waiting (`exit` is then 75).
+- `exit` is henesys's exit code (see [Exit codes](#exit-codes)). `signal` is the signal that killed the command, if one did.
+- `weight` is the slots the job took, after clamping. `command` is truncated to 200 characters.
+- `pid` is the henesys process, as in `status`.
+
+Each record is one `write` to a file opened with `O_APPEND`, so many henesys processes can append at once without mixing lines. When the file passes 4 MiB it is renamed to `history.jsonl.1`, replacing the previous one, so history never uses more than about 8 MiB. `history` reads both.
+
+Logging never fails or delays a job. If the file cannot be written, henesys prints one `henesys: warning: cannot write job history ...` line on stderr and exits with the command's code as usual.
+
+Not recorded: runs with `HENESYS_DISABLE=1`, nested runs (the outer run is the job), and a waiter killed before it got its slots.
+
 ## Limiting CPU
 
 This is optional and by composition. henesys does not do it itself.
@@ -236,6 +267,7 @@ henesys creates `wait`, `held`, `.mutex` and `VERSION` inside it and gives them 
 ```
 henesys run [-w N] [-l TEXT] [-p] [--max-wait SECS] [--] <cmd> [args...]
 henesys status [--json]
+henesys history [--since 2h|DATE] [--label PREFIX] [--words N] [--json]
 henesys shim install <dir> [tool...]
 henesys --version
 henesys --help
@@ -243,6 +275,7 @@ henesys --help
 
 - `run -w N` weight, default 1. `-l TEXT` label shown in messages, default `<cwd basename>: <command>`, truncated to 80 characters. `-p` priority. `--max-wait SECS` waiting timeout. Everything after `--` is the command and its arguments.
 - `status` prints the slot count, busy slots, waiters, and each holder and waiter. `--json` prints the schema below.
+- `history` prints finished jobs and a wait/run summary; see [History](#history). `--json` prints `{"version": 1, "path", "jobs": [records], "summary": {...}}`.
 - `shim install <dir> [tool...]` creates symlinks in `<dir>` to the henesys binary. Without tool names, it uses the tools in your rules.
 
 ### Environment
@@ -255,6 +288,7 @@ henesys --help
 | `HENESYS_HELD` | Set to `1` by henesys in every command it queues. A henesys run inside it does not wait. Do not set it yourself. |
 | `HENESYS_DISABLE` | Set to `1` to skip the queue. Any value other than empty or `0` counts. |
 | `HENESYS_MAX_WAIT` | Default `--max-wait`, in seconds. |
+| `XDG_STATE_HOME` | Where `henesys/history.jsonl` lives. Default `~/.local/state`. |
 
 ### Exit codes
 

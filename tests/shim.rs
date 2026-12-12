@@ -38,6 +38,7 @@ fn npm(dir: &Path, shim_dirs: &[PathBuf], args: &[&str]) -> Command {
         .env("HENESYS_DIR", dir.join("state"))
         .env("HENESYS_SLOTS", "1")
         .env("HENESYS_CONFIG", dir.join("none.toml"))
+        .env("XDG_STATE_HOME", dir.join("xdg-state"))
         .env_remove("HENESYS_HELD")
         .env_remove("HENESYS_DISABLE")
         .env_remove("HENESYS_MAX_WAIT");
@@ -51,6 +52,9 @@ fn hold_slot(dir: &Path) -> Child {
         .env("HENESYS_DIR", dir.join("state"))
         .env("HENESYS_SLOTS", "1")
         .env("HENESYS_CONFIG", dir.join("none.toml"))
+        .env("XDG_STATE_HOME", dir.join("xdg-state"))
+        .env_remove("HENESYS_HELD")
+        .env_remove("HENESYS_DISABLE")
         .spawn()
         .unwrap();
     let held = dir.join("state").join("held");

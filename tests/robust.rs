@@ -14,6 +14,7 @@ fn henesys(dir: &Path, slots: u32) -> Command {
     c.env("HENESYS_DIR", dir.join("state"))
         .env("HENESYS_SLOTS", slots.to_string())
         .env("HENESYS_CONFIG", dir.join("none.toml"))
+        .env("XDG_STATE_HOME", dir.join("xdg-state"))
         .stdin(Stdio::null())
         .env_remove("HENESYS_HELD")
         .env_remove("HENESYS_DISABLE")
@@ -311,6 +312,7 @@ fn as_user(uid: Option<u32>, gid: u32, root: &Path, args: &[&str]) -> Command {
         format!("HENESYS_DIR={}", root.join("shared").display()),
         "HENESYS_SLOTS=1".into(),
         format!("HENESYS_CONFIG={}", root.join("none.toml").display()),
+        format!("XDG_STATE_HOME={}", root.join("xdg-state").display()),
         // A waiter that never gets a slot exits 75 instead of hanging the test run.
         "HENESYS_MAX_WAIT=30".into(),
         "sh".into(),

@@ -6,6 +6,7 @@ use lexopt::prelude::*;
 
 mod config;
 mod feedback;
+mod history;
 mod queue;
 mod rules;
 mod run;
@@ -19,6 +20,7 @@ usage: henesys <command>
 commands:
   run [-w N] [-l TEXT] [-p] [--max-wait SECS] [--] <cmd> [args...]
   status [--json]
+  history [--since 2h|DATE] [--label PREFIX] [--words N] [--json]
   shim install <dir> [tool...]
 ";
 
@@ -55,6 +57,7 @@ fn main() {
             125
         }
         Ok(Some(Value(v))) if v == "status" => status::run(&mut parser),
+        Ok(Some(Value(v))) if v == "history" => history::run(&mut parser),
         Ok(Some(Value(v))) if v == "shim" => shim::install_cmd(&mut parser),
         Ok(Some(arg)) => {
             let name = match arg {

@@ -15,6 +15,7 @@ fn isolate(c: &mut Command, dir: &Path, slots: u32) {
     c.env("HENESYS_DIR", dir.join("state"))
         .env("HENESYS_SLOTS", slots.to_string())
         .env("HENESYS_CONFIG", dir.join("none.toml"))
+        .env("XDG_STATE_HOME", dir.join("xdg-state"))
         .env_remove("HENESYS_HELD")
         .env_remove("HENESYS_DISABLE")
         .env_remove("HENESYS_MAX_WAIT");
