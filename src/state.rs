@@ -96,15 +96,23 @@ impl State {
     }
 
     // The caller's entry.slots must already be clamped to budget.
-    pub fn try_admit(&self, t: &mut Ticket, budget: u32) -> Result<(Decision, Snapshot), String> {
+    // `cap` is the backfill wait in seconds; 0 is strict FIFO.
+    pub fn try_admit(
+        &self,
+        t: &mut Ticket,
+        budget: u32,
+        cap: u64,
+    ) -> Result<(Decision, Snapshot), String> {
         let _m = self.lock_mutex()?;
         let snap = self.sweep()?;
-        let decision = queue::decide(budget, &snap.holders, &snap.waiters, &t.entry);
-        if decision == Decision::Admit {
+        let now = now_secs();
+        let decision = queue::decide(budget, &snap.holders, &snap.waiters, &t.entry, now, cap);
+        if let Decision::Admit { backfilled } = decision {
             let to = self.dir.join("held").join(file_name(&t.entry));
             fs::rename(&t.path, &to).map_err(|e| io_err(&t.path, e))?;
             t.path = to;
-            t.entry.since = now_secs();
+            t.entry.since = now;
+            t.entry.backfilled = backfilled;
             t.save()?;
         }
         Ok((decision, snap))
@@ -234,8 +242,11 @@ mod tests {
             since: 0,
             label: String::new(),
             cwd: String::new(),
+            backfilled: false,
         }
     }
+
+    const ADMIT: Decision = Decision::Admit { backfilled: false };
 
     fn open() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
@@ -254,7 +265,7 @@ mod tests {
     fn round_trip() {
         let (_d, s) = open();
         let mut a = s.enqueue(entry(1, 2, 1)).unwrap();
-        assert_eq!(s.try_admit(&mut a, 3).unwrap().0, Decision::Admit);
+        assert_eq!(s.try_admit(&mut a, 3, 0).unwrap().0, ADMIT);
         let snap = s.snapshot().unwrap();
         assert_eq!(snap.holders.len(), 1);
         assert_eq!(snap.holders[0].pid, 1);
@@ -268,17 +279,17 @@ mod tests {
     fn waits_until_holder_releases() {
         let (_d, s) = open();
         let mut a = s.enqueue(entry(1, 3, 1)).unwrap();
-        assert_eq!(s.try_admit(&mut a, 3).unwrap().0, Decision::Admit);
+        assert_eq!(s.try_admit(&mut a, 3, 0).unwrap().0, ADMIT);
         let mut b = s.enqueue(entry(2, 1, 2)).unwrap();
         assert_eq!(
-            s.try_admit(&mut b, 3).unwrap().0,
+            s.try_admit(&mut b, 3, 0).unwrap().0,
             Decision::Wait {
                 position: 1,
                 busy: 3
             }
         );
         s.release(a);
-        assert_eq!(s.try_admit(&mut b, 3).unwrap().0, Decision::Admit);
+        assert_eq!(s.try_admit(&mut b, 3, 0).unwrap().0, ADMIT);
     }
 
     #[test]
@@ -344,7 +355,7 @@ mod tests {
     fn lock_is_not_inherited_by_child() {
         let (_d, s) = open();
         let mut a = s.enqueue(entry(1, 1, 1)).unwrap();
-        s.try_admit(&mut a, 1).unwrap();
+        s.try_admit(&mut a, 1, 0).unwrap();
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         let path = crash(a);
         assert!(child.try_wait().unwrap().is_none());

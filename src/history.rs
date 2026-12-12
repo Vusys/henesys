@@ -35,6 +35,9 @@ pub struct Record {
     /// The signal that killed the child, if one did.
     pub signal: Option<i32>,
     pub pid: u32,
+    /// Started ahead of an older waiter. Defaulted so rc.2 records still parse.
+    #[serde(default)]
+    pub backfilled: bool,
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -480,6 +483,7 @@ mod tests {
             exit: 0,
             signal: None,
             pid: 1,
+            backfilled: false,
         }
     }
 
@@ -521,6 +525,13 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, "").unwrap();
         assert!(append(&file.join("history.jsonl"), &rec("x", 0.0, 0.0), CAP).is_err());
+    }
+
+    #[test]
+    fn rc2_record_without_backfilled_parses() {
+        let line = r#"{"label":"a","command":"true","weight":1,"priority":false,"queued_at":1,"started_at":1,"ended_at":1,"wait_s":0.0,"run_s":0.0,"exit":0,"signal":null,"pid":1}"#;
+        let r: Record = serde_json::from_str(line).unwrap();
+        assert!(!r.backfilled);
     }
 
     #[test]

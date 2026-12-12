@@ -112,6 +112,7 @@ pub fn run(opts: RunOpts) -> i32 {
 fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
     let file = config::load_config().map_err(|e| format!("henesys: {e}"))?;
     let budget = config::slots(&file).map_err(|e| format!("henesys: {e}"))?;
+    let cap = config::backfill_wait(&file).map_err(|e| format!("henesys: {e}"))?;
     let state = State::open(config::state_dir())?;
     let max_wait = match opts.max_wait {
         Some(d) => Some(d),
@@ -138,18 +139,20 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
         since: now.as_secs(),
         label,
         cwd: cwd.to_string_lossy().into_owned(),
+        backfilled: false,
     };
 
     let argv: Vec<_> = std::iter::once(&opts.program)
         .chain(&opts.args)
         .map(|a| a.to_string_lossy())
         .collect();
-    let job = Job {
+    let mut job = Job {
         label: entry.label.clone(),
         command: feedback::truncate(&argv.join(" "), 200),
         weight: slots,
         priority: opts.priority,
         queued_at: entry.since,
+        backfilled: false,
     };
     let mut ticket = state.enqueue(entry)?;
     set_name(c"henesys-wait");
@@ -157,7 +160,7 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
     let mut notifier = Notifier::new();
     let mut waited = false;
     loop {
-        let (decision, snap) = state.try_admit(&mut ticket, budget)?;
+        let (decision, snap) = state.try_admit(&mut ticket, budget, cap)?;
         let Decision::Wait { position, busy } = decision else {
             break;
         };
@@ -184,6 +187,7 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
     }
     notifier.done();
     set_name(c"henesys");
+    job.backfilled = ticket.entry.backfilled;
     if waited {
         let line = feedback::got_line(slots, started.elapsed().as_secs(), &ticket.entry.label);
         eprintln!("{line}");
@@ -203,13 +207,14 @@ fn queue_and_run(opts: RunOpts) -> Result<i32, String> {
     Ok(code)
 }
 
-// The parts of a history record known before the job starts.
+// The parts of a history record known before the job starts, plus how it was admitted.
 struct Job {
     label: String,
     command: String,
     weight: u32,
     priority: bool,
     queued_at: u64,
+    backfilled: bool,
 }
 
 impl Job {
@@ -234,6 +239,7 @@ impl Job {
             exit,
             signal,
             pid: std::process::id(),
+            backfilled: self.backfilled,
         }
     }
 }

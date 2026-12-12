@@ -11,6 +11,7 @@ fn henesys(dir: &Path, slots: u32) -> Command {
         .env("HENESYS_SLOTS", slots.to_string())
         .env("HENESYS_CONFIG", dir.join("none.toml"))
         .env("XDG_STATE_HOME", dir.join("xdg-state"))
+        .env_remove("HENESYS_BACKFILL_WAIT")
         .env_remove("HENESYS_HELD")
         .env_remove("HENESYS_DISABLE")
         .env_remove("HENESYS_MAX_WAIT");
@@ -145,13 +146,17 @@ fn priority_jumps_the_line() {
 }
 
 #[test]
-fn strict_head_of_line_no_backfill() {
+fn strict_head_of_line_when_backfill_is_off() {
     let dir = tempfile::tempdir().unwrap();
     let order = dir.path().join("order");
     let script = r#"echo "$1" >> "$0""#;
-    let holder = background(run_job(dir.path(), 3, &["sleep", "2"]));
+    let off = |mut c: Command| {
+        c.env("HENESYS_BACKFILL_WAIT", "0");
+        c
+    };
+    let holder = background(off(run_job(dir.path(), 3, &["sleep", "2"])));
     settle(dir.path(), 1, 0);
-    let mut a = henesys(dir.path(), 3);
+    let mut a = off(henesys(dir.path(), 3));
     a.args([
         "run",
         "-w",
@@ -165,11 +170,11 @@ fn strict_head_of_line_no_backfill() {
     ]);
     let a = background(a);
     settle(dir.path(), 1, 1);
-    let b = background(run_job(
+    let b = background(off(run_job(
         dir.path(),
         3,
         &["sh", "-c", script, order.to_str().unwrap(), "B"],
-    ));
+    )));
     settle(dir.path(), 1, 2);
     for h in [holder, a, b] {
         assert_eq!(h.join().unwrap().status.code(), Some(0));

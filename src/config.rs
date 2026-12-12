@@ -47,6 +47,32 @@ pub fn max_wait() -> Result<Option<Duration>, String> {
     parse_max_wait(env_value("HENESYS_MAX_WAIT").as_deref())
 }
 
+/// Seconds a waiter may be passed by backfill before it reserves its slots; 0 is strict FIFO.
+/// `HENESYS_BACKFILL_WAIT`, then the config file's `backfill_wait`, then 120.
+pub fn backfill_wait(file: &toml::Table) -> Result<u64, String> {
+    resolve_backfill_wait(
+        env_value("HENESYS_BACKFILL_WAIT").as_deref(),
+        file.get("backfill_wait"),
+    )
+}
+
+fn resolve_backfill_wait(env: Option<&str>, file: Option<&toml::Value>) -> Result<u64, String> {
+    if let Some(s) = env.filter(|s| !s.is_empty()) {
+        return s.parse::<u64>().map_err(|_| {
+            format!("HENESYS_BACKFILL_WAIT must be a non-negative integer, got '{s}'")
+        });
+    }
+    if let Some(v) = file {
+        return v
+            .as_integer()
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| {
+                format!("backfill_wait in config file must be a non-negative integer, got {v}")
+            });
+    }
+    Ok(120)
+}
+
 pub fn env_flag(name: &str) -> bool {
     env::var_os(name).is_some_and(|v| !matches!(v.as_encoded_bytes(), b"" | b"0"))
 }
@@ -218,6 +244,18 @@ mod tests {
         fs::write(&path, "slots = ").unwrap();
         let err = read_config(&path).unwrap_err();
         assert!(err.starts_with(&format!("{}: ", path.display())), "{err}");
+    }
+
+    #[test]
+    fn backfill_wait_precedence_and_errors() {
+        let file = toml::Value::Integer(30);
+        assert_eq!(resolve_backfill_wait(None, None), Ok(120));
+        assert_eq!(resolve_backfill_wait(None, Some(&file)), Ok(30));
+        assert_eq!(resolve_backfill_wait(Some("0"), Some(&file)), Ok(0));
+        assert_eq!(resolve_backfill_wait(Some(""), Some(&file)), Ok(30));
+        assert!(resolve_backfill_wait(Some("-1"), None).is_err());
+        assert!(resolve_backfill_wait(None, Some(&toml::Value::Integer(-1))).is_err());
+        assert!(resolve_backfill_wait(None, Some(&toml::Value::String("5".into()))).is_err());
     }
 
     #[test]

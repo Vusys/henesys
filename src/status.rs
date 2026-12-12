@@ -27,7 +27,7 @@ pub fn run(parser: &mut lexopt::Parser) -> i32 {
             }
         }
     }
-    let (dir, budget, snap) = match load() {
+    let (dir, budget, cap, snap) = match load() {
         Ok(loaded) => loaded,
         Err(e) => {
             eprintln!("{e}");
@@ -37,19 +37,22 @@ pub fn run(parser: &mut lexopt::Parser) -> i32 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let paused = queue::paused_for(budget, &snap.holders, &snap.waiters, now, cap);
     let out = if json {
-        serde_json::to_string_pretty(&report(&snap, budget, &dir, now))
+        serde_json::to_string_pretty(&report(&snap, budget, &dir, now, paused))
             .expect("plain structs always serialize")
     } else {
-        text(&snap, budget, &dir, now)
+        text(&snap, budget, &dir, now, cap, paused)
     };
     // Ignore write errors: a closed pipe (`| head`) must not panic.
     let _ = writeln!(std::io::stdout(), "{out}");
     0
 }
 
-fn load() -> Result<(PathBuf, u32, Snapshot), String> {
-    let budget = config::slots(&config::load_config()?)?;
+fn load() -> Result<(PathBuf, u32, u64, Snapshot), String> {
+    let file = config::load_config()?;
+    let budget = config::slots(&file)?;
+    let cap = config::backfill_wait(&file)?;
     let dir = config::state_dir();
     // Reporting on an idle box must not create the state dir.
     let snap = if dir.exists() {
@@ -60,10 +63,17 @@ fn load() -> Result<(PathBuf, u32, Snapshot), String> {
             waiters: Vec::new(),
         }
     };
-    Ok((dir, budget, snap))
+    Ok((dir, budget, cap, snap))
 }
 
-fn text(snap: &Snapshot, budget: u32, dir: &Path, now: u64) -> String {
+fn text(
+    snap: &Snapshot,
+    budget: u32,
+    dir: &Path,
+    now: u64,
+    cap: u64,
+    paused: Option<usize>,
+) -> String {
     let mut lines = vec![format!(
         "{}, {} busy, {} waiting  ({})",
         count_slots(budget),
@@ -72,12 +82,26 @@ fn text(snap: &Snapshot, budget: u32, dir: &Path, now: u64) -> String {
         dir.display()
     )];
     for h in &snap.holders {
-        lines.push(row("held", h, now.saturating_sub(h.since), ""));
+        let note = if h.backfilled { "  (backfilled)" } else { "" };
+        lines.push(row("held", h, now.saturating_sub(h.since), note));
     }
     for (i, w) in snap.waiters.iter().enumerate() {
-        let note = if w.priority { "  (priority)" } else { "" };
+        let mut note = String::new();
+        if w.priority {
+            note.push_str("  (priority)");
+        }
+        if paused == Some(i) {
+            note.push_str("  (starving: backfill paused)");
+        }
         let kind = format!("wait#{}", i + 1);
-        lines.push(row(&kind, w, now.saturating_sub(w.since), note));
+        lines.push(row(&kind, w, now.saturating_sub(w.since), &note));
+    }
+    if let Some(i) = paused {
+        lines.push(format!(
+            "backfill paused: wait#{} has waited over {}; jobs behind it wait until it starts",
+            i + 1,
+            fmt_age(cap)
+        ));
     }
     lines.join("\n")
 }
@@ -120,6 +144,8 @@ struct Holder<'a> {
     cwd: &'a str,
     since: u64,
     age_s: u64,
+    // Added in 1.0.0-rc.3; new keys go last.
+    backfilled: bool,
 }
 
 #[derive(Serialize)]
@@ -132,9 +158,17 @@ struct Waiter<'a> {
     waited_s: u64,
     position: usize,
     priority: bool,
+    // Added in 1.0.0-rc.3: backfill is paused until this waiter starts.
+    starving: bool,
 }
 
-fn report<'a>(snap: &'a Snapshot, budget: u32, dir: &Path, now: u64) -> Report<'a> {
+fn report<'a>(
+    snap: &'a Snapshot,
+    budget: u32,
+    dir: &Path,
+    now: u64,
+    paused: Option<usize>,
+) -> Report<'a> {
     Report {
         version: 1,
         dir: dir.display().to_string(),
@@ -150,6 +184,7 @@ fn report<'a>(snap: &'a Snapshot, budget: u32, dir: &Path, now: u64) -> Report<'
                 cwd: &h.cwd,
                 since: h.since,
                 age_s: now.saturating_sub(h.since),
+                backfilled: h.backfilled,
             })
             .collect(),
         waiters: snap
@@ -165,6 +200,7 @@ fn report<'a>(snap: &'a Snapshot, budget: u32, dir: &Path, now: u64) -> Report<'
                 waited_s: now.saturating_sub(w.since),
                 position: i + 1,
                 priority: w.priority,
+                starving: paused == Some(i),
             })
             .collect(),
     }

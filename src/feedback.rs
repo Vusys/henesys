@@ -133,6 +133,7 @@ mod tests {
             since,
             label: label.to_string(),
             cwd: String::new(),
+            backfilled: false,
         }
     }
 

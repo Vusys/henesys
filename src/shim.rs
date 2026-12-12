@@ -36,6 +36,7 @@ pub fn run(tool: &OsStr, args: Vec<OsString>) -> i32 {
     // slots and max-wait are read again inside run; checking them here keeps a bad value from failing the command.
     let checked = config::load_config().and_then(|file| {
         config::slots(&file)?;
+        config::backfill_wait(&file)?;
         config::max_wait()?;
         rules::load(&file)
     });

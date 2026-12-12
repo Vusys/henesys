@@ -54,7 +54,7 @@ henesys status
 
 **Weights.** `-w N` (default 1) is how many slots a command takes. A weight above `S` is clamped to `S`, so a big job on a small box still runs, alone.
 
-**Strict FIFO.** Waiters are served in arrival order, and nothing jumps the head of the line. A 1-slot job behind a blocked 3-slot job waits, so big jobs never starve. The cost is some idle slots while the head waits. `-p` / `--priority` puts a waiter ahead of all normal waiters, in its own arrival order.
+**Order and backfill.** Waiters line up in arrival order. `-p` / `--priority` puts a waiter ahead of all normal waiters, in its own arrival order. A waiter further back may start before an older one that does not fit yet, if its own weight fits in the free slots now. This is called backfill. For example, with 5 slots and 3 busy, a 3-slot job at the head waits, and the 1- and 2-slot jobs behind it start in the 2 free slots instead of leaving them idle. See [Backfill](#backfill).
 
 **Nesting.** A henesys run started inside another henesys-held command (`HENESYS_HELD` is set) runs at once and never waits. The outer command already holds its slots, so waiting for more would deadlock.
 
@@ -63,6 +63,24 @@ henesys status
 **Liveness.** A running command holds an OS file lock for its lifetime. A crash or `kill -9` releases it automatically; there is no PID sweep. Children never inherit the lock.
 
 **Waiting messages** go to stderr and always start with `[henesys] `. When stderr is a terminal, one line is redrawn in place; otherwise a line is printed every 30 seconds.
+
+## Backfill
+
+A waiter starts when its weight fits in the free slots, and when, for every waiter ahead of it:
+
+- the earlier waiter fits too: its slots are kept for it, and only what is left counts as free; or
+- the earlier waiter does not fit, and backfill may pass it.
+
+Backfill may not pass these waiters:
+
+- **A starving waiter.** This is one that has waited `backfill_wait` seconds (default 120) without fitting. Nothing behind it starts until it does, so the running jobs end and free the slots it needs. A big job therefore waits at most `backfill_wait` plus the time for the slots it needs to drain.
+- **A priority waiter, for a normal job.** A normal job never starts ahead of a waiting `-p` job. A `-p` job may still backfill past a bigger `-p` job.
+
+Set the limit with `backfill_wait = N` in the config file, or `HENESYS_BACKFILL_WAIT=N` (the environment wins). `0` turns backfill off. Waiters are then served strictly first in, first out, and only the head of the line starts.
+
+`henesys status` marks a running job that was backfilled with `(backfilled)`. When a starving waiter has paused backfill, it marks that waiter `(starving: backfill paused)` and prints a final line: `backfill paused: wait#1 has waited over 2m; jobs behind it wait until it starts`. In `status --json`, holders have `"backfilled"` and waiters have `"starving"`. History records have `"backfilled"`.
+
+Every henesys process takes the decision under the same lock, from the same view of the state directory, so concurrent waiters never take more than the budget.
 
 ## Shims
 
@@ -210,7 +228,7 @@ The summary gives the job count, total, median and p95 of wait and run time, and
 One record:
 
 ```json
-{"label":"web: npm test","command":"npm test","weight":2,"priority":false,"queued_at":1760000000,"started_at":1760000012,"ended_at":1760000042,"wait_s":12.004,"run_s":30.118,"exit":0,"signal":null,"pid":1234}
+{"label":"web: npm test","command":"npm test","weight":2,"priority":false,"queued_at":1760000000,"started_at":1760000012,"ended_at":1760000042,"wait_s":12.004,"run_s":30.118,"exit":0,"signal":null,"pid":1234,"backfilled":false}
 ```
 
 - Times are Unix seconds. `wait_s` and `run_s` are seconds, to the millisecond.
@@ -218,6 +236,7 @@ One record:
 - `exit` is henesys's exit code (see [Exit codes](#exit-codes)). `signal` is the signal that killed the command, if one did.
 - `weight` is the slots the job took, after clamping. `command` is truncated to 200 characters.
 - `pid` is the henesys process, as in `status`.
+- `backfilled` is `true` when the job started ahead of an older waiter (see [Backfill](#backfill)). Records from before 1.0.0-rc.3 do not have this field.
 
 Each record is one `write` to a file opened with `O_APPEND`, so many henesys processes can append at once without mixing lines. When the file passes 4 MiB it is renamed to `history.jsonl.1`, replacing the previous one, so history never uses more than about 8 MiB. `history` reads both.
 
@@ -288,6 +307,7 @@ henesys --help
 | `HENESYS_HELD` | Set to `1` by henesys in every command it queues. A henesys run inside it does not wait. Do not set it yourself. |
 | `HENESYS_DISABLE` | Set to `1` to skip the queue. Any value other than empty or `0` counts. |
 | `HENESYS_MAX_WAIT` | Default `--max-wait`, in seconds. |
+| `HENESYS_BACKFILL_WAIT` | Seconds before a waiter that does not fit stops backfill (see [Backfill](#backfill)). Overrides `backfill_wait` in the config. Default 120; `0` is strict first in, first out. |
 | `XDG_STATE_HOME` | Where `henesys/history.jsonl` lives. Default `~/.local/state`. |
 
 ### Exit codes
@@ -310,15 +330,15 @@ henesys --help
   "slots": 6,
   "busy": 5,
   "holders": [
-    {"pid": 1234, "slots": 3, "label": "web: npm run build", "cwd": "/home/me/web", "since": 1760000000, "age_s": 120}
+    {"pid": 1234, "slots": 3, "label": "web: npm run build", "cwd": "/home/me/web", "since": 1760000000, "age_s": 120, "backfilled": false}
   ],
   "waiters": [
-    {"pid": 1235, "slots": 2, "label": "api: npm test", "cwd": "/home/me/api", "since": 1760000100, "waited_s": 20, "position": 1, "priority": false}
+    {"pid": 1235, "slots": 2, "label": "api: npm test", "cwd": "/home/me/api", "since": 1760000100, "waited_s": 20, "position": 1, "priority": false, "starving": false}
   ]
 }
 ```
 
-`since` is Unix time in seconds. `position` is 1 for the head of the line. Waiters are listed in queue order. `version` is 1.
+`since` is Unix time in seconds. `position` is 1 for the head of the line. Waiters are listed in queue order. `version` is 1. `backfilled` (holders) and `starving` (waiters) were added in 1.0.0-rc.3, after the existing keys.
 
 ### State directory
 
